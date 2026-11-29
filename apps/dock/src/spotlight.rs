@@ -257,12 +257,10 @@ impl Spotlight {
             '\r' => {
                 return self.take_selected();
             }
-            c if !c.is_control() => {
-                if self.query.chars().count() < MAX_QUERY_CHARS {
-                    self.query.push(c);
-                    self.recompute_results();
-                    self.paint_and_position(gfx, false)?;
-                }
+            c if !c.is_control() && self.query.chars().count() < MAX_QUERY_CHARS => {
+                self.query.push(c);
+                self.recompute_results();
+                self.paint_and_position(gfx, false)?;
             }
             _ => {}
         }
