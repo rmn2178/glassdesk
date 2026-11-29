@@ -28,3 +28,25 @@ pub mod tracker;
 pub mod updates;
 pub mod watch;
 pub mod window_actions;
+
+use std::path::PathBuf;
+
+fn system_root() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+}
+
+/// Resolves an executable inside `%SystemRoot%` (for example `explorer.exe`).
+#[must_use]
+pub fn windows_exe(name: &str) -> PathBuf {
+    system_root().join(name)
+}
+
+/// Resolves an executable inside `%SystemRoot%\System32` (for example
+/// `powercfg.exe` or `WindowsPowerShell\v1.0\powershell.exe`).
+#[must_use]
+pub fn system32_exe(name: &str) -> PathBuf {
+    system_root().join("System32").join(name)
+}

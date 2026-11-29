@@ -2,9 +2,10 @@
 
 use std::{
     env,
-    fs::{self, File, TryLockError},
-    io,
+    fs::{self, File, OpenOptions, TryLockError},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -13,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const CURRENT_VERSION: u32 = 1;
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Error reading or saving the configuration.
 #[derive(Debug, Error)]
@@ -439,8 +442,8 @@ pub fn default_path() -> PathBuf {
 
 /// Reads the configuration. Returns `Ok(None)` if the file does not exist yet.
 pub fn load(path: &Path) -> Result<Option<Config>, ConfigError> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
+    let file = match File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
             return Err(ConfigError::Io {
@@ -449,6 +452,26 @@ pub fn load(path: &Path) -> Result<Option<Config>, ConfigError> {
             });
         }
     };
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| ConfigError::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(ConfigError::Io {
+            path: path.to_owned(),
+            source: io::Error::new(
+                io::ErrorKind::InvalidData,
+                "config.json exceeds maximum allowed size",
+            ),
+        });
+    }
+    let text = String::from_utf8(bytes).map_err(|error| ConfigError::Io {
+        path: path.to_owned(),
+        source: io::Error::new(io::ErrorKind::InvalidData, error),
+    })?;
     serde_json::from_str(&text)
         .map(|config: Config| Some(config.sanitized()))
         .map_err(|source| ConfigError::Parse {
@@ -542,9 +565,44 @@ fn write_config(path: &Path, config: &Config) -> Result<(), ConfigError> {
         path: path.to_owned(),
         source,
     };
-    let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, serde_json::to_string_pretty(config)?).map_err(io_error)?;
-    fs::rename(&temporary, path).map_err(io_error)
+    let serialized = serde_json::to_string_pretty(config)?;
+    let pid = std::process::id();
+    let mut created = None;
+    for _ in 0..64 {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_extension(format!("json.{pid}.{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(io_error(error)),
+        }
+    }
+    let Some((temporary, mut file)) = created else {
+        return Err(io_error(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate unique temporary config file",
+        )));
+    };
+    let write_result = file
+        .write_all(serialized.as_bytes())
+        .and_then(|()| file.flush());
+    drop(file);
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(io_error(error));
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(io_error(error));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -680,6 +738,17 @@ mod tests {
     #[test]
     fn load_should_return_none_when_file_is_missing() {
         assert_eq!(load(&scratch("missing")).ok(), Some(None));
+    }
+
+    #[test]
+    fn load_should_reject_oversized_config_file() {
+        let path = scratch("oversized");
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let oversized = vec![b' '; (MAX_CONFIG_BYTES + 1) as usize];
+        let _ = fs::write(&path, oversized);
+        assert!(matches!(load(&path), Err(ConfigError::Io { .. })));
     }
 
     #[test]

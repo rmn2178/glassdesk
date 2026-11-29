@@ -124,7 +124,6 @@ const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 /// Sent when the charger is plugged in or out, and when energy saver turns
 /// on or off.
 const PBT_APMPOWERSTATUSCHANGE: usize = 0x000A;
-const PBT_POWERSETTINGCHANGE: usize = 0x8013;
 
 const WINDOW_CLASS: PCWSTR = nosih_shell::dock_link::DOCK_WINDOW_CLASS;
 pub(super) const SPOTLIGHT_HOTKEY_ID: i32 = 1;

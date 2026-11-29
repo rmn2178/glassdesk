@@ -61,7 +61,6 @@ impl Controller {
     pub fn start(hwnd: HWND, message: u32) -> Option<Self> {
         let window = Arc::new(AtomicIsize::new(hwnd.0 as isize));
         let initial = State {
-            wifi_name: shell_cc::wifi_name(),
             do_not_disturb: shell_cc::do_not_disturb(),
             dark_mode: shell_cc::is_dark_mode(),
             ..State::default()
@@ -82,6 +81,7 @@ impl Controller {
                 })
                 .ok()?;
         }
+        let _ = sender.try_send(Command::Refresh);
         Some(Self {
             window,
             state,

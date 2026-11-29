@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -17,8 +17,10 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci.yml
 
-  release:
+  build:
     needs: check
+    permissions:
+      contents: read
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -43,6 +45,20 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Validate signing key and release tag
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw 'TAURI_SIGNING_PRIVATE_KEY secret is not set; refusing to build an unsigned release'
+          }
+          $version = ((cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages | Where-Object name -eq 'nosih-settings').version
+          if (-not $version) { throw 'Could not resolve nosih-settings version from Cargo metadata' }
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Release tag '$env:GITHUB_REF_NAME' does not match nosih-settings Cargo version 'v$version'"
+          }
+
       - name: Install Settings UI dependencies
         working-directory: apps/settings
         run: pnpm install --frozen-lockfile
@@ -52,35 +68,37 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: ./scripts/build-installer.ps1
+        run: ./scripts/build-installer.ps1 -RequireSigned
 
       - name: Prepare release assets
         shell: pwsh
         run: |
+          $version = ((cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages | Where-Object name -eq 'nosih-settings').version
+          if (-not $version) { throw 'Could not resolve nosih-settings version from Cargo metadata' }
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Release tag '$env:GITHUB_REF_NAME' does not match nosih-settings Cargo version 'v$version'"
+          }
           New-Item -ItemType Directory -Force release-assets | Out-Null
           Copy-Item target/release/nosih.exe release-assets/nosih.exe -Force
           Copy-Item target/release/nosih-settings.exe release-assets/nosih-settings.exe -Force
-          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          if (-not $setup) { throw 'NSIS installer was not produced' }
+          $setup = Get-ChildItem "target/release/bundle/nsis/*_${version}_*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $setup) { throw "NSIS installer for version $version was not produced" }
           Copy-Item $setup.FullName release-assets/Nosih-Setup.exe -Force
-          $sig = Get-ChildItem target/release/bundle/nsis/*-setup.exe.sig -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($sig) {
-            Copy-Item $sig.FullName release-assets/Nosih-Setup.exe.sig -Force
-            $version = ((cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages | Where-Object name -eq 'nosih-settings').version
-            if (-not $version) { throw 'Could not resolve nosih-settings version from Cargo metadata' }
-            $manifest = [ordered]@{
-              version   = $version
-              notes     = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/v$version"
-              pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-              platforms = [ordered]@{
-                "windows-x86_64" = [ordered]@{
-                  signature = (Get-Content $sig.FullName -Raw).Trim()
-                  url       = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/Nosih-Setup.exe"
-                }
+          $sig = Get-ChildItem "target/release/bundle/nsis/*_${version}_*-setup.exe.sig" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $sig) { throw "Updater signature (.sig) for version $version was not produced" }
+          Copy-Item $sig.FullName release-assets/Nosih-Setup.exe.sig -Force
+          $manifest = [ordered]@{
+            version   = $version
+            notes     = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/v$version"
+            pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = (Get-Content $sig.FullName -Raw).Trim()
+                url       = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/Nosih-Setup.exe"
               }
             }
-            $manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 release-assets/latest.json
           }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 release-assets/latest.json
           Get-FileHash release-assets/* -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } |
             Set-Content -Encoding utf8 release-assets/SHA256SUMS.txt
@@ -92,8 +110,21 @@ jobs:
           path: release-assets/
           retention-days: 30
 
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: nosih-release-windows-x64
+          path: release-assets
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           draft: true

@@ -1417,7 +1417,7 @@ impl Script {
 
 pub struct Mascot {
     hwnd: HWND,
-    _target: DesktopWindowTarget,
+    _target: Option<DesktopWindowTarget>,
     reaction: ContainerVisual,
     poke_heart: SpriteVisual,
     script: Script,
@@ -1564,7 +1564,7 @@ impl Mascot {
         }
         Ok(Self {
             hwnd,
-            _target: target,
+            _target: Some(target),
             reaction,
             poke_heart,
             script,
@@ -1626,6 +1626,8 @@ impl Mascot {
 
 impl Drop for Mascot {
     fn drop(&mut self) {
+        // Release the composition target before destroying its host window.
+        self._target = None;
         // SAFETY: Our own window, destroyed once.
         unsafe {
             let _ = DestroyWindow(self.hwnd);

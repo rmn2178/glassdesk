@@ -4,6 +4,7 @@
 //! app, starting). Nothing is written while the dock is idle.
 
 use std::{
+    borrow::Cow,
     env,
     fs::{self, OpenOptions},
     io::Write,
@@ -59,7 +60,7 @@ pub fn line(text: &str) {
         let end = text.floor_char_boundary(text.len().min(LINE_LIMIT));
         // SAFETY: Read-only clock query; timestamps reflect the event time.
         let now = unsafe { GetLocalTime() };
-        let _ = writer.try_send(Message::Line(now, text[..end].to_owned()));
+        let _ = writer.try_send(Message::Line(now, sanitize(&text[..end]).into_owned()));
     }
 }
 
@@ -73,9 +74,22 @@ pub fn flush() {
     }
 }
 
+fn sanitize(text: &str) -> Cow<'_, str> {
+    if text.chars().any(char::is_control) {
+        Cow::Owned(
+            text.chars()
+                .map(|ch| if ch.is_control() { ' ' } else { ch })
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 fn write_record(path: &Path, now: SYSTEMTIME, text: &str) -> std::io::Result<()> {
+    let clean = sanitize(text);
     let record = format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} {text}",
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} {clean}",
         now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds
     );
     if let Some(folder) = path.parent() {
@@ -96,6 +110,12 @@ fn write_record(path: &Path, now: SYSTEMTIME, text: &str) -> std::io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_replaces_control_characters_with_spaces() {
+        assert_eq!(sanitize("clean line"), "clean line");
+        assert_eq!(sanitize("line1\r\nline2\t\x1b[31m\0end"), "line1  line2  [31m end");
+    }
 
     #[test]
     fn rotation_replaces_the_previous_backup_and_bounds_both_files() -> std::io::Result<()> {

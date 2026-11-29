@@ -31,6 +31,22 @@ impl Spring {
     }
 
     pub fn step(&mut self, dt: f32) {
+        if !self.value.is_finite()
+            || !self.target.is_finite()
+            || !self.velocity.is_finite()
+            || !dt.is_finite()
+            || !self.omega.is_finite()
+            || dt <= 0.0
+            || self.omega <= 0.0
+        {
+            self.value = if self.target.is_finite() {
+                self.target
+            } else {
+                0.0
+            };
+            self.velocity = 0.0;
+            return;
+        }
         let distance = self.value - self.target;
         let c = self.velocity + self.omega * distance;
         let decay = (-self.omega * dt).exp();
@@ -82,15 +98,24 @@ impl ElasticSpring {
     }
 
     pub fn step(&mut self, dt: f32) {
-        let a = self.value - self.target;
-        if dt <= 0.0 || self.omega <= 0.0 {
-            if a.abs() < REST_DISTANCE && self.velocity.abs() < REST_VELOCITY {
-                self.value = self.target;
-                self.velocity = 0.0;
-            }
+        if !self.value.is_finite()
+            || !self.target.is_finite()
+            || !self.velocity.is_finite()
+            || !dt.is_finite()
+            || !self.omega.is_finite()
+            || !self.damping.is_finite()
+            || dt <= 0.0
+            || self.omega <= 0.0
+        {
+            self.value = if self.target.is_finite() {
+                self.target
+            } else {
+                0.0
+            };
+            self.velocity = 0.0;
             return;
         }
-
+        let a = self.value - self.target;
         let zeta = self.damping.clamp(0.05, 0.99);
         let omega = self.omega;
         let omega_d = omega * (1.0 - zeta * zeta).sqrt();
@@ -235,5 +260,93 @@ mod tests {
     fn elastic_spring_clamps_damping_bounds() {
         assert_eq!(ElasticSpring::at(0.0, 18.0, 0.0).damping, 0.05);
         assert_eq!(ElasticSpring::at(0.0, 18.0, 1.5).damping, 0.99);
+    }
+
+    #[test]
+    fn spring_guards_non_finite_and_non_positive_inputs() {
+        let mut s = Spring {
+            value: f32::NAN,
+            velocity: 10.0,
+            target: 2.5,
+            omega: 30.0,
+        };
+        s.step(1.0 / 60.0);
+        assert_eq!(s.value, 2.5);
+        assert_eq!(s.velocity, 0.0);
+
+        let mut s_inf = Spring {
+            value: 0.0,
+            velocity: 1.0,
+            target: f32::INFINITY,
+            omega: 30.0,
+        };
+        s_inf.step(1.0 / 60.0);
+        assert_eq!(s_inf.value, 0.0);
+        assert_eq!(s_inf.velocity, 0.0);
+
+        let mut s_dt = toward_one();
+        s_dt.velocity = 5.0;
+        s_dt.step(0.0);
+        assert_eq!(s_dt.value, 1.0);
+        assert_eq!(s_dt.velocity, 0.0);
+
+        let mut s_neg_dt = toward_one();
+        s_neg_dt.velocity = 5.0;
+        s_neg_dt.step(-0.1);
+        assert_eq!(s_neg_dt.value, 1.0);
+        assert_eq!(s_neg_dt.velocity, 0.0);
+
+        let mut s_inf_dt = toward_one();
+        s_inf_dt.step(f32::INFINITY);
+        assert_eq!(s_inf_dt.value, 1.0);
+        assert_eq!(s_inf_dt.velocity, 0.0);
+    }
+
+    #[test]
+    fn elastic_spring_guards_non_finite_and_non_positive_inputs() {
+        let mut s = ElasticSpring {
+            value: f32::NEG_INFINITY,
+            velocity: 10.0,
+            target: 3.0,
+            omega: 18.0,
+            damping: 0.76,
+        };
+        s.step(1.0 / 60.0);
+        assert_eq!(s.value, 3.0);
+        assert_eq!(s.velocity, 0.0);
+
+        let mut s_nan_target = ElasticSpring {
+            value: 0.0,
+            velocity: 4.0,
+            target: f32::NAN,
+            omega: 18.0,
+            damping: 0.76,
+        };
+        s_nan_target.step(1.0 / 60.0);
+        assert_eq!(s_nan_target.value, 0.0);
+        assert_eq!(s_nan_target.velocity, 0.0);
+
+        let mut s_nan_damping = ElasticSpring {
+            value: 0.0,
+            velocity: 4.0,
+            target: 1.0,
+            omega: 18.0,
+            damping: f32::NAN,
+        };
+        s_nan_damping.step(1.0 / 60.0);
+        assert_eq!(s_nan_damping.value, 1.0);
+        assert_eq!(s_nan_damping.velocity, 0.0);
+
+        let mut s_dt = elastic_toward_one();
+        s_dt.velocity = 2.0;
+        s_dt.step(0.0);
+        assert_eq!(s_dt.value, 1.0);
+        assert_eq!(s_dt.velocity, 0.0);
+
+        let mut s_neg_dt = elastic_toward_one();
+        s_neg_dt.velocity = 2.0;
+        s_neg_dt.step(-1.0);
+        assert_eq!(s_neg_dt.value, 1.0);
+        assert_eq!(s_neg_dt.velocity, 0.0);
     }
 }

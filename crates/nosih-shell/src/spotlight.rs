@@ -143,12 +143,14 @@ const QUICK_COMMANDS: [SystemAction; 6] = [
 ];
 
 const SKIP_NAME_FRAGMENTS: [&str; 3] = ["uninstall", "readme", "help"];
-const MAX_SCAN_DEPTH: usize = 4;
+const MAX_SCAN_DEPTH: usize = 8;
+const MAX_INDEXED_APPS: usize = 2_000;
+const MAX_SCANNED_ENTRIES: usize = 10_000;
 const MAX_PARSE_DEPTH: usize = 64;
 
 impl Index {
     /// Scans the user and system Start Menu `Programs` folders for `.lnk`
-    /// shortcuts (up to depth 4), skipping uninstallers/help links,
+    /// shortcuts (up to depth 8, bounded), skipping uninstallers/help links,
     /// deduplicating by lowercase name, and sorting alphabetically.
     #[must_use]
     pub fn build() -> Self {
@@ -172,8 +174,12 @@ impl Index {
 
         let mut seen = HashSet::new();
         let mut apps = Vec::new();
+        let mut scanned = 0usize;
         for root in &roots {
-            scan_shortcuts(root, 0, &mut seen, &mut apps);
+            scan_shortcuts(root, 0, &mut scanned, &mut seen, &mut apps);
+            if apps.len() >= MAX_INDEXED_APPS || scanned >= MAX_SCANNED_ENTRIES {
+                break;
+            }
         }
         apps.sort_by(|a, b| a.name_lower.cmp(&b.name_lower).then_with(|| a.name.cmp(&b.name)));
         Self { apps }
@@ -280,22 +286,30 @@ fn command_entry(action: SystemAction) -> Option<Entry> {
 fn scan_shortcuts(
     dir: &Path,
     depth: usize,
+    scanned: &mut usize,
     seen: &mut HashSet<String>,
     out: &mut Vec<AppEntry>,
 ) {
-    if depth > MAX_SCAN_DEPTH {
+    if depth > MAX_SCAN_DEPTH
+        || out.len() >= MAX_INDEXED_APPS
+        || *scanned >= MAX_SCANNED_ENTRIES
+    {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
+        if out.len() >= MAX_INDEXED_APPS || *scanned >= MAX_SCANNED_ENTRIES {
+            break;
+        }
+        *scanned += 1;
         let path = entry.path();
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
         if file_type.is_dir() {
-            scan_shortcuts(&path, depth + 1, seen, out);
+            scan_shortcuts(&path, depth + 1, scanned, seen, out);
             continue;
         }
         if !file_type.is_file() {

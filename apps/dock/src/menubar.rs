@@ -56,7 +56,7 @@ use windows::{
         UI::WindowsAndMessaging::{
             CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, HHOOK,
             HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MSLLHOOKSTRUCT,
-            PBT_POWERSETTINGCHANGE, PostMessageW, RegisterClassW, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+            PostMessageW, RegisterClassW, SWP_HIDEWINDOW, SWP_NOACTIVATE,
             SWP_SHOWWINDOW, SetCursor, SetTimer, SetWindowPos, SetWindowsHookExW,
             UnhookWindowsHookEx, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_LBUTTONDOWN,
             WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
@@ -693,7 +693,7 @@ pub struct MenuBar {
     /// width must not shift the rest of the bar every two seconds.
     monitor_widths: (f32, [f32; 2]),
     hwnd: HWND,
-    _target: DesktopWindowTarget,
+    _target: Option<DesktopWindowTarget>,
     /// Stable parent: content refreshes must not restart reveal animations.
     surface: ContainerVisual,
     appbar: Option<AppBar>,
@@ -891,12 +891,6 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         | WM_SETTINGCHANGE => {
             if msg == WM_POWERBROADCAST && matches!(w.0, 7 | 18) {
                 app::menu_bar_accessories_reset();
-            }
-            if msg == WM_POWERBROADCAST && w.0 == PBT_POWERSETTINGCHANGE as usize {
-                // SAFETY: Windows owns the setting payload for this message.
-                unsafe {
-                    nosih_shell::power::power_setting_changed(l);
-                }
             }
             if !TICK_PENDING.swap(true, Ordering::Relaxed) {
                 // SAFETY: Posting to our own live window.
@@ -1347,6 +1341,33 @@ fn usage_row_height(usage: &ProviderUsage) -> f32 {
     ISLAND_ROW_HEIGHT + usage.windows.len().saturating_sub(2) as f32 * 26.0
 }
 
+struct OwnedHwnd(Option<HWND>);
+
+impl OwnedHwnd {
+    fn new(hwnd: HWND) -> Self {
+        Self(Some(hwnd))
+    }
+
+    fn hwnd(&self) -> HWND {
+        self.0.unwrap_or_default()
+    }
+
+    fn into_hwnd(mut self) -> HWND {
+        self.0.take().unwrap_or_default()
+    }
+}
+
+impl Drop for OwnedHwnd {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.0.take() {
+            // SAFETY: Destroys the window if initialization fails before `MenuBar` takes ownership.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
 impl MenuBar {
     pub fn create(
         gfx: &Gfx,
@@ -1358,7 +1379,7 @@ impl MenuBar {
         let class = w!("NosihMenuBar");
         // SAFETY: Standard class registration and window creation on the UI
         // thread; the window is destroyed in `Drop`.
-        let hwnd = unsafe {
+        let hwnd_guard = unsafe {
             let instance = GetModuleHandleW(None)?;
             // Registering an existing class fails harmlessly.
             RegisterClassW(&WNDCLASSW {
@@ -1368,7 +1389,7 @@ impl MenuBar {
                 lpszClassName: class,
                 ..Default::default()
             });
-            let hwnd = CreateWindowExW(
+            let hwnd_guard = OwnedHwnd::new(CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 class,
                 w!("Nosih"),
@@ -1381,17 +1402,18 @@ impl MenuBar {
                 None,
                 Some(instance.into()),
                 None,
-            )?;
+            )?);
             // Without this, the system backdrop brush appears black.
             let enable = BOOL::from(true);
             let _ = DwmSetWindowAttribute(
-                hwnd,
+                hwnd_guard.hwnd(),
                 DWMWA_USE_HOSTBACKDROPBRUSH,
                 (&raw const enable).cast(),
                 size_of::<BOOL>() as u32,
             );
-            hwnd
+            hwnd_guard
         };
+        let hwnd = hwnd_guard.hwnd();
         let target = unsafe {
             // SAFETY: `hwnd` is the live window created above.
             gfx.compositor
@@ -1410,8 +1432,8 @@ impl MenuBar {
             monitor: None,
             monitor_reading: nosih_shell::monitor::Reading::default(),
             monitor_widths: (0.0, [0.0; 2]),
-            hwnd,
-            _target: target,
+            hwnd: hwnd_guard.into_hwnd(),
+            _target: Some(target),
             surface,
             appbar: AppBar::register(hwnd, APPBAR_CALLBACK),
             app_name: String::new(),
@@ -2512,7 +2534,7 @@ impl MenuBar {
                         SystemMenuAction::ShutDown => shell_cc::shut_down_computer(),
                         SystemMenuAction::LockScreen => shell_cc::lock_workstation(),
                         SystemMenuAction::ForceQuit => {
-                            let _ = launcher::open("taskmgr.exe");
+                            let _ = launcher::open(&nosih_shell::system32_exe("taskmgr.exe").to_string_lossy());
                         }
                     }
                     return Ok(());
@@ -2678,7 +2700,7 @@ impl MenuBar {
             Some(Action::Widgets) => launcher::open_widgets(),
             Some(Action::Bluetooth) => launcher::open_bluetooth(),
             Some(Action::SystemMonitor) => {
-                let _ = launcher::open("taskmgr.exe");
+                let _ = launcher::open(&nosih_shell::system32_exe("taskmgr.exe").to_string_lossy());
             }
             Some(Action::HiddenIcons) => launcher::toggle_hidden_icons(anchor),
             Some(Action::InputLanguage) => {} // Opened outside the app borrow.
@@ -6276,13 +6298,14 @@ fn trigger_layout(
     };
     let total = music_width + usage_width;
     let available = (bounds.width() - gap).min(total);
-    if total == 0.0 || available < px(if gap > 0.0 { 85.0 } else { 42.0 }) {
+    let min_slot = px(42.0);
+    if total == 0.0 || available < if gap > 0.0 { (min_slot * 2.0).max(px(85.0)) } else { min_slot } {
         return result;
     }
     let music_width = if gap > 0.0 {
         (available * music_width / total)
             .round()
-            .clamp(px(42.0), available - px(42.0))
+            .clamp(min_slot, (available - min_slot).max(min_slot))
     } else if music {
         available
     } else {
@@ -6329,13 +6352,14 @@ fn bubble_trigger_layout(
     };
     let total = music_width + usage_width;
     let available = (bounds.width() - gap).min(total);
-    if total == 0.0 || available < px(if gap > 0.0 { 72.0 } else { 36.0 }) {
+    let min_slot = px(36.0);
+    if total == 0.0 || available < if gap > 0.0 { min_slot * 2.0 } else { min_slot } {
         return result;
     }
     let music_width = if gap > 0.0 {
         (available * music_width / total)
             .round()
-            .clamp(px(36.0), available - px(36.0))
+            .clamp(min_slot, (available - min_slot).max(min_slot))
     } else if music {
         available
     } else {
@@ -7042,8 +7066,9 @@ impl Drop for MenuBar {
                 let _ = UnhookWindowsHookEx(hook);
             }
         }
-        // Give the reserved strip back before the window goes away.
+        // Give the reserved strip back and release the composition target before the window goes away.
         self.appbar = None;
+        self._target = None;
         // SAFETY: Our own window, destroyed once.
         unsafe {
             let _ = DestroyWindow(self.hwnd);

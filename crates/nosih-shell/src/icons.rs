@@ -296,10 +296,19 @@ fn read_bits(bitmap: &OwnedBitmap) -> Option<(u32, u32, Vec<u8>)> {
             Some((&raw mut desc).cast()),
         )
     };
+    const MAX_ICON_BYTES: usize = 64 * 1024 * 1024;
     if written == 0 || desc.bmWidth <= 0 || desc.bmHeight <= 0 {
         return None;
     }
-    let (width, height) = (desc.bmWidth as u32, desc.bmHeight as u32);
+    let width = u32::try_from(desc.bmWidth).ok()?;
+    let height = u32::try_from(desc.bmHeight).ok()?;
+    let byte_len = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)?;
+    if byte_len > MAX_ICON_BYTES {
+        return None;
+    }
 
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -314,7 +323,7 @@ fn read_bits(bitmap: &OwnedBitmap) -> Option<(u32, u32, Vec<u8>)> {
         },
         ..Default::default()
     };
-    let mut bgra = vec![0u8; (width * height * 4) as usize];
+    let mut bgra = vec![0u8; byte_len];
     // SAFETY: The buffer has `width * height * 4` bytes, the amount GetDIBits writes at 32 bpp.
     let lines = unsafe {
         let dc = GetDC(None);

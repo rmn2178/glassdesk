@@ -1387,7 +1387,24 @@ fn draw_image_in(
         bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
         ..Default::default()
     };
-    // SAFETY: `image.bgra` contains `width * height * 4` bytes and the stride is `width * 4`.
+    if image.width == 0 || image.height == 0 {
+        anyhow::bail!("empty icon image ({}x{})", image.width, image.height);
+    }
+    let stride = image
+        .width
+        .checked_mul(4)
+        .ok_or_else(|| anyhow::anyhow!("icon image stride overflow"))?;
+    let expected = (stride as usize)
+        .checked_mul(image.height as usize)
+        .ok_or_else(|| anyhow::anyhow!("icon image size overflow"))?;
+    if image.bgra.len() < expected {
+        anyhow::bail!(
+            "icon image buffer too small: {} < {}",
+            image.bgra.len(),
+            expected
+        );
+    }
+    // SAFETY: Validated non-zero dimensions and `image.bgra.len() >= stride * height`.
     unsafe {
         let bitmap = dc.CreateBitmap(
             D2D_SIZE_U {
@@ -1395,7 +1412,7 @@ fn draw_image_in(
                 height: image.height,
             },
             Some(image.bgra.as_ptr().cast()),
-            image.width * 4,
+            stride,
             &properties,
         )?;
         dc.DrawBitmap(&bitmap, Some(&dest), 1.0, interpolation, None, None);

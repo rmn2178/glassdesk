@@ -31,12 +31,7 @@ impl App {
         let entry = self.entries.get(index)?;
         let id = entry.id.as_deref()?;
         let has_windows = match entry.role {
-            Role::App if entry.running => self
-                .windows
-                .iter()
-                .filter(|window| window.app_id == id)
-                .nth(0)
-                .is_some(),
+            Role::App if entry.running => self.windows.iter().any(|window| window.app_id == id),
             Role::Window => {
                 window_of(id).is_some_and(|hwnd| self.windows.iter().any(|w| w.hwnd == hwnd))
             }

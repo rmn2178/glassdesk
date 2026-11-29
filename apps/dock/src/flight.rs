@@ -307,8 +307,8 @@ pub struct Flight {
     overlay: HWND,
     /// The window under the overlay that holds a minimize's stand-in.
     stand: Option<HWND>,
-    /// Kept alive: it owns the overlay's visual tree.
-    _target: DesktopWindowTarget,
+    /// Kept alive: it owns the overlay's visual tree; released before the HWND.
+    _target: Option<DesktopWindowTarget>,
     root: ContainerVisual,
     /// The monitor the overlay covers.
     screen: RECT,
@@ -718,7 +718,7 @@ impl Flight {
             foreground: tracker::foreground_window(),
             overlay,
             stand: Some(stand),
-            _target: target,
+            _target: Some(target),
             root,
             screen,
             turn,
@@ -788,7 +788,7 @@ impl Flight {
             foreground: tracker::foreground_window(),
             overlay,
             stand: None,
-            _target: target,
+            _target: Some(target),
             root,
             screen,
             turn,
@@ -1000,6 +1000,8 @@ impl Drop for Flight {
             if let Some(stand) = self.stand {
                 let _ = DestroyWindow(stand);
             }
+            // Release the composition target before destroying its host window.
+            self._target = None;
             let _ = DestroyWindow(self.overlay);
         }
     }

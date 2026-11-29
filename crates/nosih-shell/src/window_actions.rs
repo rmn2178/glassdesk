@@ -98,11 +98,20 @@ pub fn center_on_monitor(hwnd: isize) {
             let w = (norm.right - norm.left).max(320);
             let h = (norm.bottom - norm.top).max(240);
             let (x, y) = centered_origin((work.left, work.top, work.right, work.bottom), (w, h));
+            // `WINDOWPLACEMENT::rcNormalPosition` uses workspace coordinates,
+            // offset from screen coordinates by the primary work-area origin.
+            let (dx, dy) = crate::system::primary_monitor().map_or((0, 0), |primary| {
+                (
+                    primary.work_left - primary.screen.left,
+                    primary.work_top - primary.screen.top,
+                )
+            });
+            let (wx, wy) = (x - dx, y - dy);
             placement.rcNormalPosition = RECT {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
+                left: wx,
+                top: wy,
+                right: wx + w,
+                bottom: wy + h,
             };
             placement.showCmd = SW_SHOWNORMAL.0 as u32;
             let _ = SetWindowPlacement(window, &placement);

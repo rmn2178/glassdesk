@@ -51,16 +51,45 @@ pub enum Kind {
     Brightness { percent: u8 },
 }
 
+struct OwnedHwnd(Option<HWND>);
+
+impl OwnedHwnd {
+    fn new(hwnd: HWND) -> Self {
+        Self(Some(hwnd))
+    }
+
+    fn hwnd(&self) -> HWND {
+        self.0.unwrap_or_default()
+    }
+
+    fn into_hwnd(mut self) -> HWND {
+        self.0.take().unwrap_or_default()
+    }
+}
+
+impl Drop for OwnedHwnd {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.0.take() {
+            // SAFETY: Destroys the window if initialization fails before `Hud` takes ownership.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
 /// Click-through macOS-style floating Liquid Glass HUD pill.
 pub struct Hud {
     hwnd: HWND,
-    _target: DesktopWindowTarget,
+    _target: Option<DesktopWindowTarget>,
     surface: ContainerVisual,
     visible: bool,
 }
 
 impl Drop for Hud {
     fn drop(&mut self) {
+        // Release the composition target before destroying its host window.
+        self._target = None;
         // SAFETY: `self.hwnd` is owned by this overlay for its lifetime.
         unsafe {
             let _ = KillTimer(Some(self.hwnd), HIDE_TIMER_ID);
@@ -75,7 +104,7 @@ impl Hud {
         let class = w!("NosihHud");
         // SAFETY: Standard class registration and window creation on the UI
         // thread; the window is destroyed in `Drop`.
-        let hwnd = unsafe {
+        let hwnd_guard = unsafe {
             let instance = GetModuleHandleW(None)?;
             // Registering an existing class fails harmlessly.
             RegisterClassW(&WNDCLASSW {
@@ -85,7 +114,7 @@ impl Hud {
                 lpszClassName: class,
                 ..Default::default()
             });
-            let hwnd = CreateWindowExW(
+            let hwnd_guard = OwnedHwnd::new(CreateWindowExW(
                 WS_EX_LAYERED
                     | WS_EX_NOREDIRECTIONBITMAP
                     | WS_EX_TOPMOST
@@ -103,17 +132,18 @@ impl Hud {
                 None,
                 Some(instance.into()),
                 None,
-            )?;
+            )?);
             // Without this, the system backdrop brush appears black.
             let enable = BOOL::from(true);
             let _ = DwmSetWindowAttribute(
-                hwnd,
+                hwnd_guard.hwnd(),
                 DWMWA_USE_HOSTBACKDROPBRUSH,
                 (&raw const enable).cast(),
                 size_of::<BOOL>() as u32,
             );
-            hwnd
+            hwnd_guard
         };
+        let hwnd = hwnd_guard.hwnd();
         let target = unsafe {
             // SAFETY: `hwnd` is the live window created above.
             gfx.compositor
@@ -127,8 +157,8 @@ impl Hud {
         target.SetRoot(&root)?;
 
         Ok(Self {
-            hwnd,
-            _target: target,
+            hwnd: hwnd_guard.into_hwnd(),
+            _target: Some(target),
             surface,
             visible: false,
         })

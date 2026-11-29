@@ -309,7 +309,7 @@ fn ddc_set_brightness(percent: u8) -> bool {
 }
 
 fn wmi_get_brightness() -> Option<u8> {
-    let output = Command::new("powershell.exe")
+    let output = Command::new(crate::system32_exe(r"WindowsPowerShell\v1.0\powershell.exe"))
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -333,7 +333,7 @@ fn wmi_set_brightness(percent: u8) -> bool {
     let script = format!(
         "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; if ($m) {{ $null = $m | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=1; Brightness={percent}}} }} else {{ exit 1 }}"
     );
-    Command::new("powershell.exe")
+    Command::new(crate::system32_exe(r"WindowsPowerShell\v1.0\powershell.exe"))
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -432,7 +432,7 @@ fn parse_power_mode(output: &str) -> PowerMode {
 /// Reads the active Windows power plan. Call from a background worker thread.
 #[must_use]
 pub fn power_mode() -> PowerMode {
-    let Ok(output) = Command::new("powercfg.exe")
+    let Ok(output) = Command::new(crate::system32_exe("powercfg.exe"))
         .arg("/getactivescheme")
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -447,7 +447,7 @@ pub fn power_mode() -> PowerMode {
 
 /// Switches the active Windows power plan. Call from a background worker thread.
 pub fn set_power_mode(mode: PowerMode) -> bool {
-    Command::new("powercfg.exe")
+    Command::new(crate::system32_exe("powercfg.exe"))
         .args(["/setactive", mode.guid()])
         .creation_flags(CREATE_NO_WINDOW)
         .status()
@@ -471,7 +471,7 @@ pub fn sleep_computer() {
 
 /// Restarts Windows immediately.
 pub fn restart_computer() {
-    let _ = Command::new("shutdown.exe")
+    let _ = Command::new(crate::system32_exe("shutdown.exe"))
         .args(["/r", "/t", "0"])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
@@ -479,7 +479,7 @@ pub fn restart_computer() {
 
 /// Shuts down Windows immediately.
 pub fn shut_down_computer() {
-    let _ = Command::new("shutdown.exe")
+    let _ = Command::new(crate::system32_exe("shutdown.exe"))
         .args(["/s", "/t", "0"])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();

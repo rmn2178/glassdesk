@@ -6,7 +6,7 @@ use std::{
 use thiserror::Error;
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM},
+        Foundation::{CloseHandle, E_INVALIDARG, HANDLE, HWND, LPARAM, RECT, WPARAM},
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
             Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode},
@@ -88,9 +88,54 @@ fn shell_execute(verb: PCWSTR, id: &str, arguments: Option<&str>) -> Result<(), 
     })
 }
 
+/// Quotes a single argument following Windows `CommandLineToArgvW` rules.
+/// Returns `None` if `arg` contains an embedded NUL byte.
+#[must_use]
+pub fn quote_command_line_arg(arg: &str) -> Option<String> {
+    if arg.contains('\0') {
+        return None;
+    }
+    let mut quoted = String::with_capacity(arg.len() + 2);
+    quoted.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    quoted.push('\\');
+                }
+                quoted.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    quoted.push('\\');
+                }
+                backslashes = 0;
+                quoted.push(ch);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        quoted.push('\\');
+    }
+    quoted.push('"');
+    Some(quoted)
+}
+
 /// Opens `files` with the executable `app`.
 pub fn open_with(app: &str, files: &[String]) -> Result<(), LaunchError> {
-    let arguments: Vec<String> = files.iter().map(|file| format!("\"{file}\"")).collect();
+    let mut arguments = Vec::with_capacity(files.len());
+    for file in files {
+        let Some(quoted) = quote_command_line_arg(file) else {
+            return Err(LaunchError {
+                id: app.to_owned(),
+                code: E_INVALIDARG.0 as isize,
+            });
+        };
+        arguments.push(quoted);
+    }
     shell_execute(w!("open"), app, Some(&arguments.join(" ")))
 }
 
@@ -393,10 +438,9 @@ fn keep_under(flyout: HWND, (center, top): (i32, i32)) {
     }
     let width = rect.right - rect.left;
     let screen = monitor.screen;
-    let left = (center - width / 2).clamp(
-        screen.left + HIDDEN_ICONS_GAP,
-        (screen.right - HIDDEN_ICONS_GAP - width).max(screen.left),
-    );
+    let min_left = screen.left + HIDDEN_ICONS_GAP;
+    let max_left = (screen.right - HIDDEN_ICONS_GAP - width).max(min_left);
+    let left = (center - width / 2).clamp(min_left, max_left);
     let top = top + HIDDEN_ICONS_GAP;
     if (rect.left, rect.top) == (left, top) {
         return;
@@ -417,10 +461,17 @@ fn keep_under(flyout: HWND, (center, top): (i32, i32)) {
 }
 
 pub fn reveal(path: &str) -> Result<(), LaunchError> {
+    let Some(quoted) = quote_command_line_arg(path) else {
+        return Err(LaunchError {
+            id: path.to_owned(),
+            code: E_INVALIDARG.0 as isize,
+        });
+    };
+    let explorer = crate::windows_exe("explorer.exe");
     shell_execute(
         w!("open"),
-        "explorer.exe",
-        Some(&format!("/select,\"{path}\"")),
+        &explorer.to_string_lossy(),
+        Some(&format!("/select,{quoted}")),
     )
 }
 
@@ -557,6 +608,36 @@ pub fn minimize(windows: &[isize]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quote_command_line_arg_handles_spaces_backslashes_quotes_and_nul() {
+        assert_eq!(
+            quote_command_line_arg(r"C:\Users\Alice\file.txt").as_deref(),
+            Some(r#""C:\Users\Alice\file.txt""#)
+        );
+        assert_eq!(
+            quote_command_line_arg(r"C:\My Folder\doc 1.pdf").as_deref(),
+            Some(r#""C:\My Folder\doc 1.pdf""#)
+        );
+        assert_eq!(
+            quote_command_line_arg(r"C:\Trailing\").as_deref(),
+            Some(r#""C:\Trailing\\""#)
+        );
+        assert_eq!(
+            quote_command_line_arg(r"C:\Two\\").as_deref(),
+            Some(r#""C:\Two\\\\""#)
+        );
+        assert_eq!(
+            quote_command_line_arg(r#"a"b"#).as_deref(),
+            Some(r#""a\"b""#)
+        );
+        assert_eq!(
+            quote_command_line_arg(r#"a\"b"#).as_deref(),
+            Some(r#""a\\\"b""#)
+        );
+        assert_eq!(quote_command_line_arg("").as_deref(), Some(r#""""#));
+        assert_eq!(quote_command_line_arg("bad\0path"), None);
+    }
     use windows::{
         Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, EnumWindows, HWND_TOP, HWND_TOPMOST, SW_SHOWNOACTIVATE,

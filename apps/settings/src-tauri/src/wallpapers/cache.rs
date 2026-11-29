@@ -118,6 +118,14 @@ pub(super) fn materialize(
         if !matches(&temporary, asset) {
             return Err("Wallpaper integrity check failed".into());
         }
+        if let Ok(metadata) = fs::metadata(&destination) {
+            let mut perms = metadata.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(&destination, perms);
+            }
+            let _ = fs::remove_file(&destination);
+        }
         fs::rename(&temporary, &destination).map_err(|error| error.to_string())
     })();
     if result.is_err() {

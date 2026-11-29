@@ -7,6 +7,9 @@ on:
   workflow_dispatch:
   workflow_call:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -69,11 +72,13 @@ jobs:
       - name: Stage release artifacts
         shell: pwsh
         run: |
+          $version = ((cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages | Where-Object name -eq 'nosih-settings').version
+          if (-not $version) { throw 'Could not resolve nosih-settings version from Cargo metadata' }
           New-Item -ItemType Directory -Force dist-artifacts | Out-Null
           Copy-Item target/release/nosih.exe dist-artifacts/nosih.exe -Force
           Copy-Item target/release/nosih-settings.exe dist-artifacts/nosih-settings.exe -Force
-          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          if (-not $setup) { throw 'NSIS installer was not produced' }
+          $setup = Get-ChildItem "target/release/bundle/nsis/*_${version}_*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $setup) { throw "NSIS installer for version $version was not produced" }
           Copy-Item $setup.FullName dist-artifacts/Nosih-Setup.exe -Force
           Get-FileHash dist-artifacts/* -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } |

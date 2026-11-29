@@ -70,6 +70,7 @@ const RESET_CONFIRM_MS = 4000;
 export function App() {
   const [config, setConfig] = useState<Config | null>(null);
   const [autostart, setAutostartState] = useState(false);
+  const [autostartPending, setAutostartPending] = useState(false);
   const [windowsPreferences, setWindowsPreferences] = useState<WindowsPreferences | null>(null);
   // Keep the animation notice from flashing while the initial system read is pending.
   const animations = windowsPreferences?.animations ?? true;
@@ -91,6 +92,8 @@ export function App() {
   const writes = useRef(Promise.resolve(true));
   const timer = useRef<number | undefined>(undefined);
   const resetTimer = useRef<number | undefined>(undefined);
+  const autostartBusy = useRef(false);
+  const autostartTouched = useRef(false);
 
   const flushSettings = useCallback(() => {
     window.clearTimeout(timer.current);
@@ -138,11 +141,10 @@ export function App() {
     const onFocus = () => { void refreshOnFocus().catch(() => { }); };
     readWindowsPreferences();
     window.addEventListener("focus", onFocus);
-    Promise.all([loadConfig(), getAutostart()])
-      .then(([loaded, starts]) => {
+    loadConfig()
+      .then((loaded) => {
         if (!alive) return;
         setConfig(loaded);
-        setAutostartState(starts);
         // The only network access in Nosih, and the user can turn it off.
         if (!loaded.checkUpdates) {
           setUpdateState({ kind: "off" });
@@ -153,6 +155,11 @@ export function App() {
           .catch(() => alive && setUpdateState({ kind: "error" }));
       })
       .catch(() => alive && setFailed(true));
+    getAutostart()
+      .then((starts) => {
+        if (alive && !autostartTouched.current) setAutostartState(starts);
+      })
+      .catch(() => { });
     getVersion()
       .then((current) => alive && setVersion(current))
       .catch(() => { });
@@ -203,11 +210,20 @@ export function App() {
   }, [flushSettings]);
 
   const changeAutostart = useCallback((enabled: boolean) => {
+    if (autostartBusy.current) return;
+    autostartBusy.current = true;
+    autostartTouched.current = true;
+    setAutostartPending(true);
     setAutostartState(enabled);
-    setAutostart(enabled).catch(() => {
-      setAutostartState(!enabled);
-      setFailed(true);
-    });
+    setAutostart(enabled)
+      .catch(() => {
+        setAutostartState(!enabled);
+        setFailed(true);
+      })
+      .finally(() => {
+        autostartBusy.current = false;
+        setAutostartPending(false);
+      });
   }, []);
 
   const recheck = useCallback(() => {
@@ -589,7 +605,7 @@ export function App() {
                   />
                 </SubRow>
                 <SubRow label={t.genieOff} hint={t.genieOffHint} open={config.genie && !animations}>
-                  <button type="button" className="push" onClick={() => void openAnimationSettings()}>
+                  <button type="button" className="push" onClick={() => { void openAnimationSettings().catch(() => setFailed(true)); }}>
                     {t.genieOffAction}
                   </button>
                 </SubRow>
@@ -750,7 +766,7 @@ export function App() {
             <>
               <Card>
                 <Row icon={<SettingIcon name="start" />} label={t.autostart}>
-                  <Toggle label={t.autostart} checked={autostart} onChange={changeAutostart} />
+                  <Toggle label={t.autostart} checked={autostart} disabled={autostartPending} onChange={changeAutostart} />
                 </Row>
                 <Row icon={<SettingIcon name="language" />} label={t.language}>
                   <Select<Language>

@@ -33,8 +33,10 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  ; Updates keep whatever the user chose in Settings.
-  ${If} $UpdateMode <> 1
+  ; Only enable autostart on a first install; manual upgrades, reinstalls,
+  ; and updater runs keep whatever the user chose in Settings.
+  ${If} $NosihFirstInstall = 1
+  ${AndIf} $UpdateMode <> 1
     ExecWait '"$INSTDIR\nosih.exe" --autostart on'
   ${EndIf}
   ; Unelevated, even if the installer was run as administrator.

@@ -353,7 +353,7 @@ pub fn read(app_id: &str) -> Vec<Group> {
                 let Some(name) = name.map(|name| indirect(&name)) else {
                     continue;
                 };
-                let entries = destinations(list, index).unwrap_or_default();
+                let entries = destinations(list, index, false).unwrap_or_default();
                 push_group(&mut groups, Section::Custom(name), entries, room, &mut seen);
             }
             CATEGORY_KNOWN => {
@@ -382,7 +382,7 @@ pub fn read(app_id: &str) -> Vec<Group> {
         push_group(&mut groups, Section::Recent, entries, room, &mut seen);
     }
     if let (Some(list), Some(index)) = (&custom, tasks) {
-        let entries = destinations(list, index).unwrap_or_default();
+        let entries = destinations(list, index, true).unwrap_or_default();
         push_group(
             &mut groups,
             Section::Tasks,
@@ -479,10 +479,11 @@ fn custom_list(app_id: &HSTRING) -> Option<IDestinationList> {
             CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER).ok()?;
         let list = IID_DESTINATION_LISTS.iter().find_map(|iid| {
             let mut raw = std::ptr::null_mut();
-            object
-                .query(iid, &mut raw)
-                .is_ok()
-                .then(|| IDestinationList::from_raw(raw))
+            if object.query(iid, &mut raw).is_ok() && !raw.is_null() {
+                Some(IDestinationList::from_raw(raw))
+            } else {
+                None
+            }
         })?;
         list.SetApplicationID(PCWSTR(app_id.as_ptr())).ok().ok()?;
         Some(list)
@@ -496,23 +497,29 @@ fn automatic_entries(list: &IAutomaticDestinationList, kind: i32) -> Option<Vec<
         list.GetList(kind, MAX_ITEMS as u32 * 2, 1, &IObjectArray::IID, &mut raw)
             .ok()
             .ok()?;
+        if raw.is_null() {
+            return None;
+        }
         Some(entries(&IObjectArray::from_raw(raw), false))
     }
 }
 
-fn destinations(list: &IDestinationList, index: u32) -> Option<Vec<(String, Entry)>> {
+fn destinations(
+    list: &IDestinationList,
+    index: u32,
+    is_tasks: bool,
+) -> Option<Vec<(String, Entry)>> {
     let mut raw = std::ptr::null_mut();
     // SAFETY: The returned pointer is an `IObjectArray`, owned from here.
     unsafe {
         list.EnumerateCategoryDestinations(index, &IObjectArray::IID, &mut raw)
             .ok()
             .ok()?;
+        if raw.is_null() {
+            return None;
+        }
         let array = IObjectArray::from_raw(raw);
-        let category_is_tasks = {
-            let mut category = Category::default();
-            list.GetCategory(index, 1, &mut category).is_ok() && category.kind == CATEGORY_TASKS
-        };
-        Some(entries(&array, category_is_tasks))
+        Some(entries(&array, is_tasks))
     }
 }
 
@@ -769,10 +776,11 @@ fn open_item(id_list: &[u8], program: Option<&str>) -> windows::core::Result<()>
         .filter(|file| Path::new(file).is_file());
     let program = program.filter(|program| tracker::is_program(program));
     let (file_name, parameters) = match (program, file) {
-        (Some(program), Some(file)) => (
-            Some(HSTRING::from(program)),
-            Some(HSTRING::from(format!("\"{file}\""))),
-        ),
+        (Some(program), Some(file)) => {
+            let quoted = crate::launcher::quote_command_line_arg(&file)
+                .ok_or_else(|| windows::core::Error::from_hresult(E_INVALIDARG))?;
+            (Some(HSTRING::from(program)), Some(HSTRING::from(quoted)))
+        }
         _ => (None, None),
     };
     let mut request = SHELLEXECUTEINFOW {

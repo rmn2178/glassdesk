@@ -141,6 +141,9 @@ impl Thumbnails {
 
 impl Thumbnail {
     fn fit(&self, width: f32, height: f32) -> (f32, f32) {
+        if width <= 0.0 || height <= 0.0 {
+            return (0.0, 0.0);
+        }
         let source = self.source;
         let ratio = if source.cx > 0 && source.cy > 0 {
             source.cx as f32 / source.cy as f32

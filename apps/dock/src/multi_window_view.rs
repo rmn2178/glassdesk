@@ -237,6 +237,7 @@ pub struct MultiWindowView {
     thumbnails: Thumbnails,
     windows: Vec<isize>,
     layout: MultiWindowLayout,
+    screen: RECT,
     anchor: RECT,
     scale: f32,
     theme: Theme,
@@ -315,6 +316,7 @@ impl MultiWindowView {
             thumbnails: Thumbnails::new(hwnd),
             layout: MultiWindowLayout::new(at.screen, at.icon, at.edge, scale, windows.len()),
             windows,
+            screen: at.screen,
             anchor: at.icon,
             scale,
             theme,
@@ -704,22 +706,17 @@ impl MultiWindowView {
         if self.windows.is_empty() {
             return Ok(false);
         }
-        if self.page >= self.windows.len() {
-            self.page = self.page.saturating_sub(self.layout.per_page);
-        }
-        let screen = RECT {
-            left: self.layout.bounds.left,
-            top: self.layout.bounds.top,
-            right: self.layout.bounds.right,
-            bottom: self.layout.bounds.bottom,
-        };
         self.layout = MultiWindowLayout::new(
-            screen,
+            self.screen,
             self.anchor,
             self.layout.edge,
             self.scale,
             self.windows.len(),
         );
+        if self.page >= self.windows.len() {
+            let per_page = self.layout.per_page.max(1);
+            self.page = self.windows.len().saturating_sub(1) / per_page * per_page;
+        }
         let bounds = self.layout.bounds;
         unsafe {
             SetWindowPos(

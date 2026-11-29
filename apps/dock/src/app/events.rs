@@ -32,7 +32,7 @@ use super::{
     EDGE_TIMER, FULLSCREEN_TIMER, HEALTH_CHECK, HIDE_TIMER, HSHELL_FLASH, HSHELL_LANGUAGE,
     HSHELL_REDRAW, HSHELL_RUDEAPPACTIVATED, HSHELL_WINDOWACTIVATED, HSHELL_WINDOWDESTROYED,
     LAST_FRONT, MASCOT_TIMER, Outside, PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC,
-    PBT_POWERSETTINGCHANGE, PINS_CHANGED, PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER,
+    PINS_CHANGED, PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER,
     REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK, SPI_SETWORKAREA, SPOTLIGHT_HOTKEY_ID,
     SPRING_TIMER, SWITCHER_TIMER,
     SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED, TASKBAR_DELAY_MS, TASKBAR_PREFS_CHANGED,
@@ -698,13 +698,7 @@ pub(super) unsafe extern "system" fn wndproc(
         }
         // On battery or charging, or energy saver turned on or off: glass may
         // have to become solid, or the other way round.
-        WM_POWERBROADCAST if w.0 == PBT_APMPOWERSTATUSCHANGE || w.0 == PBT_POWERSETTINGCHANGE => {
-            if w.0 == PBT_POWERSETTINGCHANGE {
-                // SAFETY: Windows owns the setting payload for this message.
-                unsafe {
-                    power::power_setting_changed(l);
-                }
-            }
+        WM_POWERBROADCAST if w.0 == PBT_APMPOWERSTATUSCHANGE => {
             if let Some(pct) = power::take_brightness_change() {
                 show_hud_brightness(pct);
             }
@@ -745,6 +739,10 @@ pub(super) unsafe extern "system" fn wndproc(
             with_app("Alt+Tab", App::check_task_switcher);
         }
         WM_TIMER if w.0 == FULLSCREEN_TIMER => {
+            // SAFETY: `hwnd` is this live window on its owning UI thread.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), w.0);
+            }
             with_app("pantalla completa", App::update_fullscreen);
         }
         WM_TIMER if w.0 == SPRING_TIMER => {
@@ -858,10 +856,12 @@ pub(super) unsafe extern "system" fn wndproc(
             });
         }
         WM_DESTROY => {
-            // SAFETY: Unregisters our own Spotlight hotkey before posting quit.
-            unsafe {
-                let _ = UnregisterHotKey(Some(hwnd), SPOTLIGHT_HOTKEY_ID);
-                PostQuitMessage(0);
+            if hwnd == main_window() {
+                // SAFETY: Unregisters our own Spotlight hotkey before posting quit.
+                unsafe {
+                    let _ = UnregisterHotKey(Some(hwnd), SPOTLIGHT_HOTKEY_ID);
+                    PostQuitMessage(0);
+                }
             }
         }
         _ if SHELL_HOOK.get() == Some(&msg) => match w.0 {

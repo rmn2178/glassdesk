@@ -797,7 +797,10 @@ fn app_id(hwnd: HWND) -> Option<String> {
 /// `true` for the path of a Windows shortcut (`.lnk`).
 #[must_use]
 pub fn is_shortcut(id: &str) -> bool {
-    id.len() > 4 && id[id.len() - 4..].eq_ignore_ascii_case(".lnk")
+    id.len() > 4
+        && id
+            .get(id.len() - 4..)
+            .is_some_and(|extension| extension.eq_ignore_ascii_case(".lnk"))
 }
 
 /// `true` for the path of a program (`.exe`).
@@ -1253,6 +1256,8 @@ mod tests {
         assert!(!is_program(".exe"));
         // A name ending inside a multi-byte character is no program, never a panic.
         assert!(!is_program(r"C:\app\x€ab"));
+        assert!(!is_shortcut(r"C:\app\x€ab"));
+        assert!(is_shortcut(r"C:\Apps\Tool.LNK"));
     }
 
     #[test]

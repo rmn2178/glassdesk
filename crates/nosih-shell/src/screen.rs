@@ -16,8 +16,17 @@ use crate::icons::IconImage;
 /// Captures `rect` (screen coordinates) as opaque BGRA pixels, top row first.
 #[must_use]
 pub fn capture(rect: RECT) -> Option<IconImage> {
-    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+    const MAX_CAPTURE_BYTES: usize = 256 * 1024 * 1024;
+    let width = rect.right.checked_sub(rect.left)?;
+    let height = rect.bottom.checked_sub(rect.top)?;
     if width <= 0 || height <= 0 {
+        return None;
+    }
+    let len = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)?;
+    if len > MAX_CAPTURE_BYTES {
         return None;
     }
     let info = BITMAPINFO {
@@ -56,7 +65,6 @@ pub fn capture(rect: RECT) -> Option<IconImage> {
                     SRCCOPY | CAPTUREBLT,
                 );
                 let image = copied.is_ok().then(|| {
-                    let len = (width * height * 4) as usize;
                     let mut bgra = std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec();
                     // GDI leaves the alpha byte undefined.
                     bgra.as_chunks_mut::<4>()

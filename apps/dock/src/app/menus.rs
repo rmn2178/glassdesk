@@ -489,7 +489,11 @@ impl App {
                 CMD_QUIT_DOCK => Ok(Some(Outside::QuitDock)),
                 CMD_TOGGLE_HIDING => self.toggle_hiding().map(|()| None),
                 CMD_SHOW_DESKTOP => Ok(Some(Outside::ShowDesktop)),
-                CMD_TASK_MANAGER => Ok(Some(Outside::Open("taskmgr.exe".into()))),
+                CMD_TASK_MANAGER => Ok(Some(Outside::Open(
+                    nosih_shell::system32_exe("taskmgr.exe")
+                        .to_string_lossy()
+                        .into_owned(),
+                ))),
                 CMD_TASKBAR_SETTINGS => Ok(Some(Outside::Open("ms-settings:taskbar".into()))),
                 CMD_SETTINGS => Ok(Some(Outside::OpenSettings)),
                 _ => Ok(None),

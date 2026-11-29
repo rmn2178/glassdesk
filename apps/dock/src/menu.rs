@@ -34,7 +34,7 @@ use windows::{
             Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
         },
         System::{
-            LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
+            LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
             WinRT::Composition::ICompositorDesktopInterop,
         },
         UI::{
@@ -261,6 +261,19 @@ struct Popup {
     opened: Instant,
     armed: bool,
     previous: HWND,
+}
+
+struct OwnedHwnd(Option<HWND>);
+
+impl Drop for OwnedHwnd {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.0.take() {
+            // SAFETY: Destroys the popup window if initialization fails before `Popup` takes ownership.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
 }
 
 impl Popup {
@@ -507,7 +520,8 @@ impl Popup {
             (screen.bottom - margin - h).max(screen.top + margin),
         );
 
-        let hwnd = create_window(dark)?;
+        let mut hwnd_guard = OwnedHwnd(Some(create_window(dark)?));
+        let hwnd = hwnd_guard.0.unwrap_or_default();
         // SAFETY: `hwnd` is the live window created above.
         let target = unsafe {
             gfx.compositor
@@ -529,6 +543,7 @@ impl Popup {
             SetTimer(Some(hwnd), FOCUS_TIMER, 250, None);
             previous
         };
+        let hwnd = hwnd_guard.0.take().unwrap_or_default();
         Ok(Self {
             hwnd,
             owner,
@@ -743,19 +758,28 @@ impl Popup {
     }
 
     fn close(self) {
+        let Self {
+            hwnd,
+            owner,
+            _target,
+            previous,
+            ..
+        } = self;
+        // Release the composition target before destroying its host window.
+        drop(_target);
         // SAFETY: Our own window, destroyed once; the owner gets a message
         // so its loop notices the menu is gone, as with the native menu.
         unsafe {
             let foreground = GetForegroundWindow();
-            let restore = foreground == self.hwnd || foreground == self.owner;
-            let _ = KillTimer(Some(self.hwnd), FOCUS_TIMER);
+            let restore = foreground == hwnd || foreground == owner;
+            let _ = KillTimer(Some(hwnd), FOCUS_TIMER);
             let _ = ReleaseCapture();
-            let _ = DestroyWindow(self.hwnd);
-            let _ = PostMessageW(Some(self.owner), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyWindow(hwnd);
+            let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
             if restore {
                 // Restore after a selection as well, but never override a
                 // different app the user activated while dismissing the menu.
-                let _ = SetForegroundWindow(self.previous);
+                let _ = SetForegroundWindow(previous);
             }
         }
     }
@@ -1070,7 +1094,7 @@ pub fn apply_theme(dark: bool) {
         // SAFETY: Functions exported at these ordinals have these signatures
         // since Windows 10 1903, and the library is never unloaded.
         unsafe {
-            let module = LoadLibraryW(w!("uxtheme.dll")).ok()?;
+            let module = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
             let set = GetProcAddress(module, PCSTR(135 as *const u8))?;
             let flush = GetProcAddress(module, PCSTR(136 as *const u8))?;
             Some((

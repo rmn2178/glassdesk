@@ -151,18 +151,27 @@ fn favorites() -> Option<Vec<u8>> {
 
 /// Byte offset of `text`, as UTF-16, inside `blob`, ignoring ASCII case.
 fn find_utf16(blob: &[u8], text: &str) -> Option<usize> {
-    let needle: Vec<u8> = text
-        .to_ascii_lowercase()
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    if needle.is_empty() {
+    let needle: Vec<u16> = text.to_ascii_lowercase().encode_utf16().collect();
+    let byte_len = needle.len().checked_mul(2)?;
+    if byte_len == 0 || blob.len() < byte_len {
         return None;
     }
-    let lowered: Vec<u8> = blob.iter().map(u8::to_ascii_lowercase).collect();
-    lowered
-        .windows(needle.len())
-        .position(|window| window == needle.as_slice())
+    blob.windows(byte_len).position(|window| {
+        window
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(&needle)
+            .all(|(&pair, &expected)| {
+                let unit = u16::from_le_bytes(pair);
+                let lowered = if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
+                    unit + 32
+                } else {
+                    unit
+                };
+                lowered == expected
+            })
+    })
 }
 
 /// AppUserModelIDs of Store apps (`Name_publisherid!App`) found in `blob`,
@@ -674,6 +683,13 @@ mod tests {
             "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"
         );
         assert!(explorer < Some(store[0].0) && Some(store[0].0) < brave);
+    }
+
+    #[test]
+    fn find_utf16_should_not_corrupt_non_ascii_code_units() {
+        let mut blob = vec![0x01];
+        blob.extend(utf16("中文App.lnk"));
+        assert_eq!(find_utf16(&blob, "中文app.lnk"), Some(1));
     }
 
     #[test]

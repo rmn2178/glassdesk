@@ -124,10 +124,77 @@ export const loadWallpaperSelection = () => {
   wallpaperSelectionRequest = request;
   return request;
 };
-export const applyWallpaper = async (id: number, preview: string) => {
-  await invoke<void>("apply_wallpaper", { id });
-  // Original images stay in native storage; Settings uses only the small preview.
-  wallpaperRequest = Promise.resolve(preview);
-  wallpaperSelectionRequest = undefined;
+export interface WallpaperApplyState {
+  pendingId: number | null;
+  lastAppliedId: number | null;
+  failed: boolean;
+  version: number;
+}
+
+type WallpaperApplyListener = (state: WallpaperApplyState) => void;
+
+let wallpaperApplyState: WallpaperApplyState = {
+  pendingId: null,
+  lastAppliedId: null,
+  failed: false,
+  version: 0,
+};
+let wallpaperApplyPromise: Promise<void> | null = null;
+const wallpaperApplyListeners = new Set<WallpaperApplyListener>();
+
+const notifyWallpaperApply = () => {
+  const snapshot: WallpaperApplyState = { ...wallpaperApplyState };
+  for (const listener of wallpaperApplyListeners) {
+    listener(snapshot);
+  }
+};
+
+export const getWallpaperApplyState = (): WallpaperApplyState => ({ ...wallpaperApplyState });
+
+export const subscribeWallpaperApply = (listener: WallpaperApplyListener) => {
+  wallpaperApplyListeners.add(listener);
+  return () => {
+    wallpaperApplyListeners.delete(listener);
+  };
+};
+
+export const applyWallpaper = (id: number, preview: string): Promise<void> => {
+  if (wallpaperApplyPromise) return wallpaperApplyPromise;
+  wallpaperApplyState = {
+    pendingId: id,
+    lastAppliedId: wallpaperApplyState.lastAppliedId,
+    failed: false,
+    version: wallpaperApplyState.version + 1,
+  };
+  notifyWallpaperApply();
+
+  const run = (async () => {
+    try {
+      await invoke<void>("apply_wallpaper", { id });
+      // Original images stay in native storage; Settings uses only the small preview.
+      wallpaperRequest = Promise.resolve(preview);
+      wallpaperSelectionRequest = undefined;
+      wallpaperApplyState = {
+        pendingId: null,
+        lastAppliedId: id,
+        failed: false,
+        version: wallpaperApplyState.version + 1,
+      };
+    } catch (error) {
+      wallpaperApplyState = {
+        pendingId: null,
+        lastAppliedId: wallpaperApplyState.lastAppliedId,
+        failed: true,
+        version: wallpaperApplyState.version + 1,
+      };
+      throw error;
+    } finally {
+      wallpaperApplyPromise = null;
+      notifyWallpaperApply();
+    }
+  })();
+
+  wallpaperApplyPromise = run;
+  return run;
 };
 export const installUpdate = () => invoke<void>("install_update");

@@ -1046,6 +1046,7 @@ fn fetch_antigravity() -> Option<ProviderUsage> {
     files.sort_unstable_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     let client = Client::builder()
         .timeout(Duration::from_millis(700))
+        .no_proxy()
         .danger_accept_invalid_certs(true)
         .build()
         .ok()?;

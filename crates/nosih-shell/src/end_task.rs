@@ -254,11 +254,11 @@ impl PreparedEndTask {
                 // targeted. Its handle stays alive throughout this call.
                 unsafe { TerminateProcess(handle, 1) }
             })();
-            if let Err(error) = result {
+            if let Err(error) = result
+                && unsafe { WaitForSingleObject(handle, 0) } != WAIT_OBJECT_0
+            {
                 // Exiting between the check and TerminateProcess is success.
-                if unsafe { WaitForSingleObject(handle, 0) } != WAIT_OBJECT_0 {
-                    failure.get_or_insert(error);
-                }
+                failure.get_or_insert(error);
             }
         }
         failure.map_or(Ok(()), Err)

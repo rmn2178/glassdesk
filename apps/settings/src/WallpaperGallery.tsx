@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Card } from "./controls";
-import { applyWallpaper, loadWallpaperSelection } from "./config";
+import {
+  type WallpaperApplyState,
+  applyWallpaper,
+  getWallpaperApplyState,
+  loadWallpaperSelection,
+  subscribeWallpaperApply,
+} from "./config";
 import { WALLPAPERS } from "./wallpaper-catalog";
 
 interface WallpaperTexts {
@@ -14,40 +20,50 @@ interface WallpaperTexts {
 
 /** Mounted only in Appearance. No polling, full-size image decoding or remote URLs. */
 export function WallpaperGallery({ texts, onApplied }: { texts: WallpaperTexts; onApplied: (preview: string) => void }) {
-  const [selected, setSelected] = useState<number | null>(null);
-  const [pending, setPending] = useState<number | null>(null);
-  const [failed, setFailed] = useState(false);
-  const busy = useRef(false);
+  const initialApply = getWallpaperApplyState();
+  const [selected, setSelected] = useState<number | null>(initialApply.lastAppliedId);
+  const [pending, setPending] = useState<number | null>(initialApply.pendingId);
+  const [failed, setFailed] = useState(initialApply.failed);
   const revision = useRef(0);
-  const mounted = useRef(true);
+  const seenApplyVersion = useRef(initialApply.version);
 
   useEffect(() => {
     let alive = true;
-    mounted.current = true;
+    const sync = (state: WallpaperApplyState) => {
+      if (!alive) return;
+      seenApplyVersion.current = state.version;
+      setPending(state.pendingId);
+      setFailed(state.failed);
+      if (state.pendingId === null && !state.failed && state.lastAppliedId !== null) {
+        revision.current += 1;
+        setSelected(state.lastAppliedId);
+      }
+    };
+    const unsubscribe = subscribeWallpaperApply(sync);
+    const latest = getWallpaperApplyState();
+    if (latest.version !== seenApplyVersion.current) {
+      sync(latest);
+    }
     const current = revision.current;
     loadWallpaperSelection().then((id) => {
       if (alive && revision.current === current) setSelected(id);
     }).catch(() => { /* An unavailable read must not prevent an explicit choice. */ });
-    return () => { alive = false; mounted.current = false; };
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
   }, []);
 
   const choose = async (id: number, preview: string) => {
-    // A ref closes the gap before React paints the disabled buttons.
-    if (busy.current) return;
-    busy.current = true;
+    // Module-level pending state closes the gap before React paints and survives tab switches.
+    if (getWallpaperApplyState().pendingId !== null) return;
     revision.current += 1;
-    setPending(id);
-    setFailed(false);
     try {
       await applyWallpaper(id, preview);
       // Keep other Settings previews current even if the user has navigated away.
       onApplied(preview);
-      if (mounted.current) setSelected(id);
     } catch {
-      if (mounted.current) setFailed(true);
-    } finally {
-      busy.current = false;
-      if (mounted.current) setPending(null);
+      // Failure state is published to any mounted gallery via subscribeWallpaperApply.
     }
   };
 

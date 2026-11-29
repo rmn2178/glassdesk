@@ -162,11 +162,14 @@ pub fn wallpaper_preview(window: isize) -> Option<IconImage> {
         }
         let mut path = None;
         for index in 0..desktop.GetMonitorDevicePathCount().ok()?.min(64) {
-            let id = Text(desktop.GetMonitorDevicePathAt(index).ok()?);
+            let Ok(raw_id) = desktop.GetMonitorDevicePathAt(index) else {
+                continue;
+            };
+            let id = Text(raw_id);
             if id.0.is_null() {
                 continue;
             }
-            if desktop.GetMonitorRECT(PCWSTR(id.0.0)).ok()? == info.rcMonitor {
+            if desktop.GetMonitorRECT(PCWSTR(id.0.0)).ok() == Some(info.rcMonitor) {
                 let wallpaper = Text(desktop.GetWallpaper(PCWSTR(id.0.0)).ok()?);
                 if !wallpaper.0.is_null() {
                     path = wallpaper.0.to_string().ok();

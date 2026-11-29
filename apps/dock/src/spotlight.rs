@@ -1,9 +1,13 @@
 //! Floating Liquid Glass Spotlight search overlay for quick app launching,
 //! calculator/unit evaluation, and system commands.
 
-use std::borrow::Cow;
-
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    borrow::Cow,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+};
 
 use anyhow::Result;
 use nosih_shell::{
@@ -54,6 +58,7 @@ const LIST_TOP_GAP: f32 = 8.0;
 const ROW_HEIGHT: f32 = 48.0;
 const LIST_BOTTOM_PAD: f32 = 12.0;
 const MAX_RESULTS: usize = 7;
+const MAX_QUERY_CHARS: usize = 256;
 const PANEL_RADIUS: f32 = 18.0;
 const ROW_INSET_X: f32 = 10.0;
 const ROW_RADIUS: f32 = 10.0;
@@ -61,12 +66,51 @@ const PAD_X: f32 = 10.0;
 const PAD_TOP: f32 = 14.0;
 const PAD_BOTTOM: f32 = 10.0;
 
+struct OwnedHwnd(Option<HWND>);
+
+impl OwnedHwnd {
+    fn new(hwnd: HWND) -> Self {
+        Self(Some(hwnd))
+    }
+
+    fn hwnd(&self) -> HWND {
+        self.0.unwrap_or_default()
+    }
+
+    fn into_hwnd(mut self) -> HWND {
+        self.0.take().unwrap_or_default()
+    }
+}
+
+impl Drop for OwnedHwnd {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.0.take() {
+            // SAFETY: Destroys the window if initialization fails before `Spotlight` takes ownership.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
+fn spawn_index_builder() -> Option<mpsc::Receiver<Index>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("nosih-spotlight-index".into())
+        .spawn(move || {
+            let _ = tx.send(Index::build());
+        })
+        .ok()
+        .map(|_| rx)
+}
+
 /// Centered floating Liquid Glass Spotlight search overlay.
 pub struct Spotlight {
     hwnd: HWND,
-    _target: DesktopWindowTarget,
+    _target: Option<DesktopWindowTarget>,
     surface: ContainerVisual,
     index: Option<Index>,
+    index_rx: Option<mpsc::Receiver<Index>>,
     query: String,
     results: Vec<Entry>,
     selected: usize,
@@ -77,6 +121,8 @@ pub struct Spotlight {
 impl Drop for Spotlight {
     fn drop(&mut self) {
         SPOTLIGHT_OPEN.store(false, Ordering::Relaxed);
+        // Release the composition target before destroying its host window.
+        self._target = None;
         // SAFETY: `self.hwnd` is owned by this overlay for its lifetime.
         unsafe {
             let _ = DestroyWindow(self.hwnd);
@@ -90,7 +136,7 @@ impl Spotlight {
         let class = w!("NosihSpotlight");
         // SAFETY: Standard class registration and window creation on the UI
         // thread; the window is destroyed in `Drop`.
-        let hwnd = unsafe {
+        let hwnd_guard = unsafe {
             let instance = GetModuleHandleW(None)?;
             // Registering an existing class fails harmlessly.
             RegisterClassW(&WNDCLASSW {
@@ -100,7 +146,7 @@ impl Spotlight {
                 lpszClassName: class,
                 ..Default::default()
             });
-            let hwnd = CreateWindowExW(
+            let hwnd_guard = OwnedHwnd::new(CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 class,
                 w!("Nosih Spotlight"),
@@ -113,17 +159,18 @@ impl Spotlight {
                 None,
                 Some(instance.into()),
                 None,
-            )?;
+            )?);
             // Without this, the system backdrop brush appears black.
             let enable = BOOL::from(true);
             let _ = DwmSetWindowAttribute(
-                hwnd,
+                hwnd_guard.hwnd(),
                 DWMWA_USE_HOSTBACKDROPBRUSH,
                 (&raw const enable).cast(),
                 size_of::<BOOL>() as u32,
             );
-            hwnd
+            hwnd_guard
         };
+        let hwnd = hwnd_guard.hwnd();
         let target = unsafe {
             // SAFETY: `hwnd` is the live window created above.
             gfx.compositor
@@ -137,10 +184,11 @@ impl Spotlight {
         target.SetRoot(&root)?;
 
         Ok(Self {
-            hwnd,
-            _target: target,
+            hwnd: hwnd_guard.into_hwnd(),
+            _target: Some(target),
             surface,
             index: None,
+            index_rx: spawn_index_builder(),
             query: String::new(),
             results: Vec::new(),
             selected: 0,
@@ -158,15 +206,14 @@ impl Spotlight {
         }
     }
 
-    /// Opens the Spotlight overlay, lazily building the app index on first use.
+    /// Opens the Spotlight overlay without blocking on initial index construction.
     pub fn open(&mut self, gfx: &Gfx) -> Result<()> {
         self.query.clear();
         self.selected = 0;
-        let index = self.index.get_or_insert_with(Index::build);
-        self.results = index.search(&self.query, MAX_RESULTS);
+        self.recompute_results();
+        self.paint_and_position(gfx, true)?;
         self.open = true;
         SPOTLIGHT_OPEN.store(true, Ordering::Relaxed);
-        self.paint_and_position(gfx, true)?;
         // SAFETY: `self.hwnd` is our own live top-level popup window.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
@@ -211,9 +258,11 @@ impl Spotlight {
                 return self.take_selected();
             }
             c if !c.is_control() => {
-                self.query.push(c);
-                self.recompute_results();
-                self.paint_and_position(gfx, false)?;
+                if self.query.chars().count() < MAX_QUERY_CHARS {
+                    self.query.push(c);
+                    self.recompute_results();
+                    self.paint_and_position(gfx, false)?;
+                }
             }
             _ => {}
         }
@@ -279,9 +328,33 @@ impl Spotlight {
         Ok(())
     }
 
+    fn poll_index(&mut self) {
+        if self.index.is_some() {
+            return;
+        }
+        if let Some(rx) = &self.index_rx {
+            match rx.try_recv() {
+                Ok(index) => {
+                    self.index = Some(index);
+                    self.index_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.index_rx = None;
+                }
+            }
+        }
+        if self.index.is_none() && self.index_rx.is_none() {
+            self.index_rx = spawn_index_builder();
+        }
+    }
+
     fn recompute_results(&mut self) {
-        let index = self.index.get_or_insert_with(Index::build);
-        self.results = index.search(&self.query, MAX_RESULTS);
+        self.poll_index();
+        self.results = self
+            .index
+            .as_ref()
+            .map_or_else(Vec::new, |index| index.search(&self.query, MAX_RESULTS));
         self.selected = 0;
     }
 

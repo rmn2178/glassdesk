@@ -90,24 +90,6 @@ pub(crate) fn notified_saver_state() -> Option<bool> {
     SAVER.get()
 }
 
-/// Records the DWORD carried by a PBT_POWERSETTINGCHANGE notification before
-/// any redraw is deferred. This preserves the modern energy-saver state
-/// instead of replacing it with the legacy battery-saver snapshot.
-///
-/// # Safety
-/// `data` must be the live LPARAM Windows supplied for PBT_POWERSETTINGCHANGE.
-/// Its pointed-to POWERBROADCAST_SETTING must remain valid during this call.
-pub unsafe fn power_setting_changed(data: windows::Win32::Foundation::LPARAM) {
-    // SAFETY: This function's caller guarantees the notification's lifetime.
-    if let Some((setting, value)) = unsafe { saver_notification(data) } {
-        if setting == GUID_VIDEO_BRIGHTNESS {
-            record_brightness(value);
-        } else {
-            SAVER.update(setting, value);
-        }
-    }
-}
-
 unsafe fn saver_notification(data: windows::Win32::Foundation::LPARAM) -> Option<(GUID, u32)> {
     use windows::Win32::System::Power::POWERBROADCAST_SETTING;
     if data.0 == 0 {
@@ -198,14 +180,10 @@ pub fn run_as_background_process() {
 ///
 /// Direct callbacks update the shared state before requesting a redraw. They
 /// also supply the current value at registration, independently of the window's
-/// message queue. Older systems retain the window-notification fallback.
+/// message queue, without ever trusting raw `WM_POWERBROADCAST` `LPARAM`
+/// pointers from a window procedure.
 /// No polling, extra timer or application-owned worker thread.
-pub struct SaverWatch(Vec<SaverRegistration>);
-
-struct SaverRegistration {
-    handle: windows::Win32::System::Power::HPOWERNOTIFY,
-    callback: bool,
-}
+pub struct SaverWatch(Vec<windows::Win32::System::Power::HPOWERNOTIFY>);
 
 unsafe extern "system" fn saver_changed(
     context: *const c_void,
@@ -250,72 +228,44 @@ impl SaverWatch {
             Foundation::{ERROR_SUCCESS, HANDLE},
             System::Power::{
                 DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerSettingRegisterNotification,
-                RegisterPowerSettingNotification,
             },
-            UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, DEVICE_NOTIFY_WINDOW_HANDLE},
+            UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK,
         };
         let handles = [
             GUID_ENERGY_SAVER_STATUS,
             GUID_POWER_SAVING_STATUS,
             GUID_VIDEO_BRIGHTNESS,
         ]
-            .iter()
-            .filter_map(|setting| {
-                let subscription = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
-                    Callback: Some(saver_changed),
-                    Context: hwnd as *mut c_void,
-                };
-                let mut handle = std::ptr::null_mut();
-                // SAFETY: Windows copies the callback and opaque HWND value.
-                // Both remain valid without referencing this stack structure.
-                if unsafe {
-                    PowerSettingRegisterNotification(
-                        setting,
-                        DEVICE_NOTIFY_CALLBACK,
-                        HANDLE((&raw const subscription).cast_mut().cast()),
-                        &mut handle,
-                    )
-                } == ERROR_SUCCESS
-                {
-                    return Some(SaverRegistration {
-                        handle: HPOWERNOTIFY(handle as isize),
-                        callback: true,
-                    });
-                }
-                // SAFETY: `hwnd` is the caller's live window; an unknown
-                // setting on an older Windows just fails.
-                unsafe {
-                    RegisterPowerSettingNotification(
-                        HANDLE(hwnd as *mut c_void),
-                        setting,
-                        DEVICE_NOTIFY_WINDOW_HANDLE,
-                    )
-                }
-                .ok()
-                .map(|handle| SaverRegistration {
-                    handle,
-                    callback: false,
-                })
-            })
-            .collect();
+        .iter()
+        .filter_map(|setting| {
+            let subscription = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+                Callback: Some(saver_changed),
+                Context: hwnd as *mut c_void,
+            };
+            let mut handle = std::ptr::null_mut();
+            // SAFETY: Windows copies the callback and opaque HWND value.
+            // Both remain valid without referencing this stack structure.
+            (unsafe {
+                PowerSettingRegisterNotification(
+                    setting,
+                    DEVICE_NOTIFY_CALLBACK,
+                    HANDLE((&raw const subscription).cast_mut().cast()),
+                    &mut handle,
+                )
+            } == ERROR_SUCCESS)
+                .then_some(HPOWERNOTIFY(handle as isize))
+        })
+        .collect();
         Self(handles)
     }
 }
 
 impl Drop for SaverWatch {
     fn drop(&mut self) {
-        for registration in self.0.drain(..) {
+        for handle in self.0.drain(..) {
             // SAFETY: Registered in `new` and released once.
             unsafe {
-                if registration.callback {
-                    let _ = windows::Win32::System::Power::PowerSettingUnregisterNotification(
-                        registration.handle,
-                    );
-                } else {
-                    let _ = windows::Win32::System::Power::UnregisterPowerSettingNotification(
-                        registration.handle,
-                    );
-                }
+                let _ = windows::Win32::System::Power::PowerSettingUnregisterNotification(handle);
             }
         }
     }
@@ -412,7 +362,7 @@ mod tests {
         for _ in 0..3 {
             SAVER.0.store(UNKNOWN, Ordering::Relaxed);
             let watch = SaverWatch::new(0);
-            assert!(watch.0.iter().any(|registration| registration.callback));
+            assert!(!watch.0.is_empty());
             let end = Instant::now() + Duration::from_secs(2);
             while SAVER.get().is_none() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(5));

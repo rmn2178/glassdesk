@@ -334,7 +334,7 @@ try {
   if ($out) { $out | ConvertTo-Json -Compress }
 } catch { }
 "#;
-    let Ok(output) = Command::new("powershell.exe")
+    let Ok(output) = Command::new(nosih_shell::system32_exe(r"WindowsPowerShell\v1.0\powershell.exe"))
         .args([
             "-NoProfile",
             "-NonInteractive",

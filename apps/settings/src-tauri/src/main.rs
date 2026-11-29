@@ -66,13 +66,17 @@ fn windows_preferences() -> WindowsPreferences {
 /// The page of Windows Settings with that switch: "Animation effects" on
 /// Windows 11, "Show animations in Windows" on Windows 10.
 #[tauri::command]
-fn open_animation_settings() -> Result<(), String> {
+async fn open_animation_settings() -> Result<(), String> {
     let page = if nosih_shell::system::is_windows_11() {
         "ms-settings:easeofaccess-visualeffects"
     } else {
         "ms-settings:easeofaccess-display"
     };
-    launcher::open(page).map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher::open(page).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Asks for the folder the dock shows as a menu, opened at `current`;
@@ -156,7 +160,9 @@ async fn check_update(
     pending: State<'_, PendingUpdate>,
 ) -> Result<Option<UpdateInfo>, String> {
     let update = app
-        .updater()
+        .updater_builder()
+        .timeout(Duration::from_secs(30))
+        .build()
         .map_err(|error| error.to_string())?
         .check()
         .await
@@ -184,20 +190,32 @@ struct Progress {
     total: Option<u64>,
 }
 
-const RELEASES: &str = "https://github.com/nosih-app/nosih/releases/";
+const RELEASE_TAG_PREFIX: &str = "https://github.com/nosih-app/nosih/releases/tag/";
 
 /// The update manifest is not signed (only the installer is), so the only
-/// link it may open is a release page of this repository.
+/// link it may open is a release tag page of this repository.
 fn is_release_page(url: &str) -> bool {
-    url.starts_with(RELEASES) && !url.contains(char::is_whitespace)
+    let Some(tag) = url.strip_prefix(RELEASE_TAG_PREFIX) else {
+        return false;
+    };
+    !tag.is_empty()
+        && tag != "."
+        && tag != ".."
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 #[tauri::command]
-fn open_release_notes(url: String) -> Result<(), String> {
+async fn open_release_notes(url: String) -> Result<(), String> {
     if !is_release_page(&url) {
         return Err("enlace no permitido".into());
     }
-    launcher::open(&url).map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher::open(&url).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// A fixed destination: this command cannot launch arbitrary frontend input.
@@ -296,10 +314,19 @@ async fn update_in_background(app: AppHandle) {
     // then it stays as the user's Settings, which shows the update itself,
     // and installing must not close it under them.
     let window_opened = || app.get_webview_window("main").is_some();
-    if let Some(update) = found.filter(|_| !window_opened())
-        && let Err(error) = update.download_and_install(|_, _| {}, || {}).await
-    {
-        eprintln!("nosih-settings: actualización: {error}");
+    if let Some(update) = found.filter(|_| !window_opened()) {
+        match update.download(|_, _| {}, || {}).await {
+            Ok(bytes) => {
+                if !window_opened()
+                    && let Err(error) = update.install(bytes)
+                {
+                    eprintln!("nosih-settings: actualización: {error}");
+                }
+            }
+            Err(error) => {
+                eprintln!("nosih-settings: actualización: {error}");
+            }
+        }
     }
     if !window_opened() {
         app.exit(0);
@@ -374,5 +401,49 @@ fn main() {
         .run(tauri::generate_context!());
     if let Err(error) = result {
         eprintln!("nosih-settings: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_release_page;
+
+    #[test]
+    fn accepts_valid_release_tag_urls() {
+        assert!(is_release_page(
+            "https://github.com/nosih-app/nosih/releases/tag/v0.1.0"
+        ));
+        assert!(is_release_page(
+            "https://github.com/nosih-app/nosih/releases/tag/v1.2.3-beta_1"
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_release_urls() {
+        assert!(!is_release_page(
+            "https://github.com/nosih-app/nosih/releases/tag/"
+        ));
+        assert!(!is_release_page(
+            "https://github.com/nosih-app/nosih/releases/tag/."
+        ));
+        assert!(!is_release_page(
+            "https://github.com/nosih-app/nosih/releases/tag/.."
+        ));
+        assert!(!is_release_page(
+            "https://github.com/nosih-app/nosih/releases/tag/v1.0.0/../../other"
+        ));
+        assert!(!is_release_page(
+            "https://github.com/nosih-app/nosih/releases/download/v0.1.0/Nosih-Setup.exe"
+        ));
+        assert!(!is_release_page(
+            "https://github.com/nosih-app/nosih/releases/tag/v0.1.0?foo=bar"
+        ));
+        assert!(!is_release_page(
+            "https://github.com/nosih-app/nosih/releases/tag/v0.1.0#section"
+        ));
+        assert!(!is_release_page(
+            "https://github.com/nosih-app/nosih/releases/tag/v0.1.0 extra"
+        ));
+        assert!(!is_release_page("https://example.com/releases/tag/v0.1.0"));
     }
 }
