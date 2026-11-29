@@ -50,12 +50,13 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            throw 'TAURI_SIGNING_PRIVATE_KEY secret is not set; refusing to build an unsigned release'
+          $isTag = $env:GITHUB_REF -like 'refs/tags/v*'
+          if ($isTag -and [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw 'TAURI_SIGNING_PRIVATE_KEY secret is not set; refusing to publish an unsigned tagged release'
           }
           $version = ((cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages | Where-Object name -eq 'nosih-settings').version
           if (-not $version) { throw 'Could not resolve nosih-settings version from Cargo metadata' }
-          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$version") {
+          if ($isTag -and $env:GITHUB_REF_NAME -ne "v$version") {
             throw "Release tag '$env:GITHUB_REF_NAME' does not match nosih-settings Cargo version 'v$version'"
           }
 
@@ -68,7 +69,12 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: ./scripts/build-installer.ps1 -RequireSigned
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            ./scripts/build-installer.ps1 -RequireSigned
+          } else {
+            ./scripts/build-installer.ps1
+          }
 
       - name: Prepare release assets
         shell: pwsh
@@ -84,22 +90,26 @@ jobs:
           $setup = Get-ChildItem "target/release/bundle/nsis/*_${version}_*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $setup) { throw "NSIS installer for version $version was not produced" }
           Copy-Item $setup.FullName release-assets/Nosih-Setup.exe -Force
+          $isTag = $env:GITHUB_REF -like 'refs/tags/v*'
           $sig = Get-ChildItem "target/release/bundle/nsis/*_${version}_*-setup.exe.sig" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $sig) { throw "Updater signature (.sig) for version $version was not produced" }
-          Copy-Item $sig.FullName release-assets/Nosih-Setup.exe.sig -Force
-          $manifest = [ordered]@{
-            version   = $version
-            notes     = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/v$version"
-            pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-            platforms = [ordered]@{
-              "windows-x86_64" = [ordered]@{
-                signature = (Get-Content $sig.FullName -Raw).Trim()
-                url       = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/Nosih-Setup.exe"
+          if ($isTag -and -not $sig) { throw "Updater signature (.sig) for version $version was not produced" }
+          if ($sig) {
+            Copy-Item $sig.FullName release-assets/Nosih-Setup.exe.sig -Force
+            $manifest = [ordered]@{
+              version   = $version
+              notes     = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/v$version"
+              pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+              platforms = [ordered]@{
+                "windows-x86_64" = [ordered]@{
+                  signature = (Get-Content $sig.FullName -Raw).Trim()
+                  url       = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/Nosih-Setup.exe"
+                }
               }
             }
+            $manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 release-assets/latest.json
           }
-          $manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 release-assets/latest.json
-          Get-FileHash release-assets/* -Algorithm SHA256 |
+          Get-ChildItem release-assets -File -Exclude SHA256SUMS.txt |
+            Get-FileHash -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } |
             Set-Content -Encoding utf8 release-assets/SHA256SUMS.txt
 

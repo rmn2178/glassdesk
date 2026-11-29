@@ -119,11 +119,18 @@ pub(super) fn materialize(
             return Err("Wallpaper integrity check failed".into());
         }
         if let Ok(metadata) = fs::metadata(&destination) {
-            let mut perms = metadata.permissions();
-            if perms.readonly() {
-                perms.set_readonly(false);
-                let _ = fs::set_permissions(&destination, perms);
+            #[cfg(windows)]
+            {
+                let mut perms = metadata.permissions();
+                if perms.readonly() {
+                    // On Windows this only clears FILE_ATTRIBUTE_READONLY (not Unix mode bits).
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perms.set_readonly(false);
+                    let _ = fs::set_permissions(&destination, perms);
+                }
             }
+            #[cfg(not(windows))]
+            let _ = metadata;
             let _ = fs::remove_file(&destination);
         }
         fs::rename(&temporary, &destination).map_err(|error| error.to_string())

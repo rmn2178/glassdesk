@@ -80,7 +80,8 @@ jobs:
           $setup = Get-ChildItem "target/release/bundle/nsis/*_${version}_*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $setup) { throw "NSIS installer for version $version was not produced" }
           Copy-Item $setup.FullName dist-artifacts/Nosih-Setup.exe -Force
-          Get-FileHash dist-artifacts/* -Algorithm SHA256 |
+          Get-ChildItem dist-artifacts -File -Exclude SHA256SUMS.txt |
+            Get-FileHash -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" } |
             Set-Content -Encoding utf8 dist-artifacts/SHA256SUMS.txt
           Get-ChildItem dist-artifacts | Format-Table Name, Length -AutoSize
